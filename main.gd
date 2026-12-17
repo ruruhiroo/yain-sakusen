@@ -1772,7 +1772,7 @@ const IN_ROOMS := [
 	["E1", 10.4, 28.0, -6.0, 0.0, "office", "comms", "office", "bunk"],
 	["E2", 10.4, 28.0, 0.0, 6.0, "store", "mess", "store", "wash"],
 ]
-const IN_DARK := ["store", "empty", "stair", "dock", "gen"]
+const IN_DARK := ["store", "gen"]
 
 
 func _complex() -> void:
@@ -1858,7 +1858,7 @@ func _complex() -> void:
 			_furn(kind, float(rm2[1]), float(rm2[2]), float(rm2[3]), float(rm2[4]), y0)
 			in_rooms.append({"n": rm2[0], "x0": float(rm2[1]), "x1": float(rm2[2]), "z0": float(rm2[3]), "z1": float(rm2[4]), "lv": lv, "kind": kind})
 			var e := 0.0 if IN_DARK.has(kind) else 0.75
-			if kind == "stair":
+			if kind == "stair" or kind == "empty" or kind == "dock":
 				e = 0.4
 			if kind == "bunk":
 				e = 0.22
@@ -2472,9 +2472,9 @@ const OUTFIT := [
 		{"name": "砂色の上着", "desc": "灯りの下で壁や地面に紛れる。暗がりでは輪郭が浮く。", "dark": 1.15, "lit": 0.78},
 	]},
 	{"id": "tube", "name": "暗視装置の管", "opts": [
-		{"name": "緑（標準）", "desc": "見慣れた緑の像。", "tint": Color(0.62, 1.0, 0.7), "rad": 0.40, "grain": 0.11, "gain": 3.4},
-		{"name": "白（白リン）", "desc": "白黒の像で濃淡が読みやすい。増幅は少し控えめ。", "tint": Color(0.86, 0.93, 1.0), "rad": 0.40, "grain": 0.08, "gain": 3.0},
-		{"name": "広視野", "desc": "見える円が広い。そのぶん像は粗く、ざらつく。", "tint": Color(0.62, 1.0, 0.7), "rad": 0.52, "grain": 0.2, "gain": 3.0},
+		{"name": "緑（標準）", "desc": "見慣れた緑の像。", "tint": Color(0.45, 1.0, 0.5), "rad": 0.47, "grain": 0.07, "gain": 3.2},
+		{"name": "白（白リン）", "desc": "白黒の像で濃淡が読みやすい。増幅は少し控えめ。", "tint": Color(0.82, 0.95, 1.0), "rad": 0.47, "grain": 0.05, "gain": 2.9},
+		{"name": "広視野", "desc": "見える円が広い。そのぶん像は粗く、ざらつく。", "tint": Color(0.45, 1.0, 0.5), "rad": 0.6, "grain": 0.16, "gain": 2.8},
 	]},
 	{"id": "zoom", "name": "単眼鏡の倍率", "opts": [
 		{"name": "7倍（標準）", "desc": "距離と見やすさの釣り合いがいい。", "x": 7.0},
@@ -3224,6 +3224,10 @@ func _ready() -> void:
 	player.global_position = start
 	_spawn_guards()
 	_update_obj()
+	for a30 in OS.get_cmdline_user_args():
+		if a30.begins_with("--first="):
+			_firstprobe(a30.substr(8))
+			return
 	for a29 in OS.get_cmdline_user_args():
 		if a29.begins_with("--probe="):
 			_probeprobe(a29.substr(8))
@@ -3362,6 +3366,11 @@ func light_at(p: Vector3) -> float:
 	for q in pirs:
 		if float(q["on"]) > 0.0:
 			best = maxf(best, 1.0 - Vector2(p.x - q["p"].x, p.z - q["p"].z).length() / 15.0)
+	# 屋内：点いている天井灯の近くだけが明るい
+	if absf(p.x - BIG.x) < 30.0 and absf(p.z - BIG.z) < 22.0:
+		for l in in_lights:
+			if l.light_energy > 0.05 and absf(l.global_position.y - p.y - 2.0) < 2.4:
+				best = maxf(best, 1.0 - Vector2(p.x - l.global_position.x, p.z - l.global_position.z).length() / (l.omni_range * 0.8))
 	return clampf(best, 0.0, 1.0)
 
 
@@ -3814,13 +3823,34 @@ void fragment() {
 	vec2 q = (uv - 0.5) * vec2(SCREEN_PIXEL_SIZE.y / SCREEN_PIXEL_SIZE.x, 1.0);
 	float r = length(q);
 	if (mode < 1.5) {
-		float l = dot(c, vec3(0.3, 0.59, 0.11));
-		l = pow(l, 0.5) * gain;
-		float n = fract(sin(dot(uv * vec2(913.0, 517.0) + t, vec2(12.9898, 78.233))) * 43758.5453);
-		l += (n - 0.5) * grain;
-		vec3 gcol = tint * min(l, 1.0) + vec3(clamp(l - 1.0, 0.0, 1.0));
-		float mk = smoothstep(rad, rad - 0.045, r);
-		COLOR = vec4(gcol * mk * (1.0 - r * 0.8), 1.0);
+		vec2 d = uv - 0.5;
+		vec2 u2 = 0.5 + d * (0.90 + 0.42 * r * r);
+		float bl = mix(0.0006, 0.0045, smoothstep(rad * 0.45, rad, r));
+		vec3 acc = texture(scr, u2).rgb;
+		float halo = 0.0;
+		for (int i = 0; i < 8; i++) {
+			float an = float(i) * 0.7854;
+			vec2 o = vec2(cos(an), sin(an));
+			acc += texture(scr, u2 + o * bl).rgb;
+			vec3 h1 = texture(scr, u2 + o * 0.014).rgb;
+			vec3 h2 = texture(scr, u2 + o.yx * vec2(0.032, -0.032)).rgb;
+			halo += max(dot(h1, vec3(0.333)) - 0.55, 0.0) + 0.6 * max(dot(h2, vec3(0.333)) - 0.55, 0.0);
+		}
+		acc /= 9.0;
+		float l = dot(acc, vec3(0.3, 0.59, 0.11));
+		l = pow(l, 0.55) * gain + halo * 0.9;
+		l = 1.0 - exp(-l * 0.9);
+		float tq = floor(t * 30.0);
+		float n = fract(sin(dot(floor(FRAGCOORD.xy / 1.5) + tq * 17.0, vec2(12.9898, 78.233))) * 43758.5453);
+		l += (n - 0.5) * grain * (1.15 - l);
+		float n2 = fract(sin(dot(floor(FRAGCOORD.xy / 2.0) + tq * 3.1, vec2(39.346, 11.135))) * 24634.63);
+		l += step(0.9993, n2) * 0.45;
+		l = clamp(l, 0.0, 1.0);
+		vec3 gcol = mix(tint * l, vec3(l), smoothstep(0.78, 1.0, l) * 0.55);
+		gcol += tint * 0.018;
+		float mk = smoothstep(rad, rad - 0.022, r);
+		float vg = 1.0 - 0.5 * pow(r / rad, 3.5);
+		COLOR = vec4(gcol * mk * vg, 1.0);
 	} else {
 		float mk = smoothstep(0.445, 0.435, r);
 		COLOR = vec4(c * mk, 1.0);
@@ -3869,7 +3899,9 @@ func _tools_tick(dt: float) -> void:
 	optic_mat.set_shader_parameter("grain", float(tb["grain"]))
 	optic_mat.set_shader_parameter("t", fmod(Time.get_ticks_msec() / 1000.0, 10.0))
 	if phase == "play":
-		env_ref.ambient_light_energy = move_toward(env_ref.ambient_light_energy, 1.5 if nv and not sc else 0.22, dt * 6.0)
+		env_ref.ambient_light_energy = move_toward(env_ref.ambient_light_energy, maxf(1.5, amb_base * 2.2) if nv and not sc else amb_base, dt * 6.0)
+	if eye_fill != null:
+		eye_fill.light_energy = move_toward(eye_fill.light_energy, 2.2 if nv and not sc else 0.75, dt * 8.0)
 	# 赤外線は暗視装置ごしにだけ見える：カメラの照射と、センサーの線
 	for c in cams:
 		var live: bool = not c["dead"] and float(c["off"]) <= 0.0
@@ -4343,6 +4375,88 @@ func _stage_pick() -> void:
 			gd.queue_free()
 
 
+# 屋内の始まり：目が慣れた程度には見える明るさにして、入った所から見える見張りはどかす
+
+
+func _in_start_safe() -> void:
+	env_ref.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env_ref.ambient_light_color = Color(0.62, 0.68, 0.85)
+	env_ref.ambient_light_energy = 0.8
+	amb_base = 0.8
+	env_ref.volumetric_fog_density = 0.004
+	_entry_marks()
+	# 屋内は空の明かりが届かないので、暗さに慣れた目のぶんを、影のない弱い光で足す
+	if eye_fill == null:
+		eye_fill = OmniLight3D.new()
+		eye_fill.light_color = Color(0.6, 0.7, 0.95)
+		eye_fill.light_energy = 0.75
+		eye_fill.light_specular = 0.0
+		eye_fill.omni_range = 22.0
+		eye_fill.omni_attenuation = 0.5
+		player.cam.add_child(eye_fill)
+	var eye: Vector3 = start + Vector3(0, 1.5, 0)
+	for gd in guards.duplicate():
+		if not gd.indoor:
+			continue
+		var d: float = gd.global_position.distance_to(start)
+		var sees: bool = absf(gd.global_position.y - start.y) < 2.0 and d < 30.0 and los(gd.global_position + Vector3(0, 1.5, 0), eye)
+		if d < 13.0 or (sees and d < 24.0):
+			guards.erase(gd)
+			gd.queue_free()
+		elif sees:
+			# 入口のほうを向いていた者は、背を向けて立つ
+			var away: Vector3 = gd.global_position - start
+			gd.rotation.y = atan2(-away.x, -away.z)
+			gd.kind = "post"
+			gd.way = []
+	grace_t = 7.0
+
+
+# 入ってきた跡：用意された部屋ではなく、こじ開けて入った所から始まる
+var entry_done := false
+
+
+func _entry_marks() -> void:
+	if entry_done:
+		return
+	entry_done = true
+	var hole := StandardMaterial3D.new()
+	hole.albedo_color = Color(0, 0, 0)
+	hole.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var iron: Material = M["iron"]
+	match plan_gate:
+		0:      # 搬入口：シャッターを膝の高さまでこじ上げて、下をくぐった
+			var w := BIG + Vector3(0, 0, 19.86)
+			box(w + Vector3(0, 0.3, 0), Vector3(2.6, 0.6, 0.06), hole, false)
+			box(w + Vector3(0, 1.75, -0.03), Vector3(2.6, 2.3, 0.08), iron, false)
+			for i in 7:
+				box(w + Vector3(0, 0.75 + i * 0.3, -0.08), Vector3(2.6, 0.03, 0.03), iron, false)
+			box(w + Vector3(-1.0, 0.3, -0.25), Vector3(0.12, 0.6, 0.12), M["planks"], false)      # つっかい棒
+			box(w + Vector3(0.7, 0.03, -0.7), Vector3(0.5, 0.04, 0.05), iron, false)             # バール
+		1:      # 排水路：格子を外して、管から這い出た
+			var w1 := BIG + Vector3(-27.86, -BFL, 3.0)
+			box(w1 + Vector3(0, 0.55, 0), Vector3(0.06, 1.0, 1.0), hole, false)
+			for i in 5:
+				box(w1 + Vector3(0.22, 0.5, 1.0 + i * 0.2), Vector3(0.04, 1.0, 0.04), iron, false)
+			box(w1 + Vector3(0.22, 0.03, 1.4), Vector3(0.05, 0.05, 1.0), iron, false)
+			box(w1 + Vector3(0.22, 0.98, 1.4), Vector3(0.05, 0.05, 1.0), iron, false)
+			box(w1 + Vector3(0.9, 0.01, 0.0), Vector3(1.6, 0.012, 0.8), hole, false)             # 濡れた跡
+		2:      # 天窓：ガラスを外して、綱で降りた
+			var c := BIG + Vector3(0, BFL * 3 - 0.04, -18.4)
+			box(c, Vector3(1.2, 0.05, 1.2), hole, false)
+			box(c + Vector3(0, 0.0, 0.62), Vector3(1.3, 0.08, 0.06), iron, false)
+			box(c + Vector3(0, 0.0, -0.62), Vector3(1.3, 0.08, 0.06), iron, false)
+			box(c + Vector3(0.62, 0.0, 0), Vector3(0.06, 0.08, 1.3), iron, false)
+			box(c + Vector3(-0.62, 0.0, 0), Vector3(0.06, 0.08, 1.3), iron, false)
+			box(c + Vector3(0.3, -BFL * 0.5 + 0.1, 0.2), Vector3(0.035, BFL - 0.1, 0.035), M["planks"], false)      # 綱
+			box(BIG + Vector3(0.35, BFL * 2 + 0.04, -18.1), Vector3(0.5, 0.06, 0.4), M["planks"], false)
+
+
+var grace_t := 0.0
+var eye_fill: OmniLight3D
+var amb_base := 0.22
+
+
 func _start() -> void:
 	_stage_pick()
 	_apply_plan()
@@ -4353,6 +4467,8 @@ func _start() -> void:
 	player.pitch = 0.0
 	player.armed = true
 	_set_env(false)
+	if role != "sniper":
+		_in_start_safe()
 	phase = "play"
 	_update_obj()
 	overlay.visible = false
@@ -4405,7 +4521,44 @@ func _unhandled_input(e: InputEvent) -> void:
 			_show_overlay(brief_text(page) + "\n\n\n（クリックで" + "次へ" + "）")
 	elif (phase == "dead" and dead_ready) or phase == "won":
 		AudioServer.set_bus_volume_db(0, linear_to_db(maxf(float(opt["volume"]), 0.001)))
-		get_tree().reload_current_scene()
+		_reload_with_loading()
+
+
+# やり直し：建物を組み直す数秒のあいだ、固まって見えないように読み込み画面を先に出す
+func _reload_with_loading() -> void:
+	phase = "loading"
+	var cl := CanvasLayer.new()
+	cl.layer = 120
+	add_child(cl)
+	var bg := ColorRect.new()
+	bg.color = Color(0.02, 0.02, 0.025)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cl.add_child(bg)
+	var vs: Vector2 = get_viewport().get_visible_rect().size
+	var bar := ColorRect.new()
+	bar.color = RED
+	bar.position = Vector2(vs.x * 0.5 - 150, vs.y * 0.5 - 34)
+	bar.size = Vector2(6, 62)
+	cl.add_child(bar)
+	var t1 := Label.new()
+	t1.text = "読み込み中"
+	t1.add_theme_font_override("font", title_font())
+	t1.add_theme_font_size_override("font_size", 40)
+	t1.add_theme_color_override("font_color", Color(0.93, 0.9, 0.84))
+	t1.position = Vector2(vs.x * 0.5 - 128, vs.y * 0.5 - 44)
+	cl.add_child(t1)
+	var t2 := Label.new()
+	t2.text = "REBUILDING SITE // STAND BY\n搬入棟を組み直している。数秒かかる。"
+	t2.add_theme_font_override("font", mono_font())
+	t2.add_theme_font_size_override("font_size", 14)
+	t2.add_theme_color_override("font_color", CYAN)
+	t2.position = Vector2(vs.x * 0.5 - 128, vs.y * 0.5 + 18)
+	cl.add_child(t2)
+	# 画面に出てから組み直しに入る
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+	get_tree().reload_current_scene()
 
 
 func interact() -> void:
@@ -5128,6 +5281,7 @@ func _set_env(tk: bool) -> void:
 	env_ref.volumetric_fog_density = 0.028 if tk else 0.012
 	env_ref.volumetric_fog_albedo = Color(0.7, 0.76, 0.9) if tk else Color(0.8, 0.78, 0.74)
 	env_ref.ambient_light_energy = 0.5 if tk else 0.22
+	amb_base = 0.22
 	env_ref.background_energy_multiplier = 4.0 if tk else 14.0
 	env_ref.fog_light_color = Color(0.08, 0.07, 0.11) if tk else Color(0.03, 0.04, 0.07)
 	env_ref.ssr_enabled = tk
@@ -6398,6 +6552,7 @@ func _ops_tick(dt: float) -> void:
 		_cams_tick(dt)
 		_sensors_tick(dt)
 		_probe_tick(dt)
+		grace_t = maxf(0.0, grace_t - dt)
 		if player.hp < 50.0 and not low_warned:
 			low_warned = true
 			say(OP, "出血がひどい。隠れて手当てしろ。")
@@ -8483,4 +8638,36 @@ func _probeprobe(out: String) -> void:
 	await _w(1.0)
 	print("PROBE pole: on=%s under door=%s ahead=%.1f m (expect true false, 2 to 3)" % [probe_on, probe_door, probe_cam.global_position.distance_to(player.cam.global_position)])
 	get_viewport().get_texture().get_image().save_png(out + "_pole.png")
+	get_tree().quit()
+
+
+func _firstprobe(arg: String) -> void:
+	await _w(0.5)
+	var out := arg.get_slice(":", 0)
+	for gi in [int(arg.get_slice(":", 1))]:
+		plan_gate = gi
+		_start()
+		ai_off = false
+		await _w(1.0)
+		var hp0: float = player.hp
+		await _w(5.0)
+		get_viewport().get_texture().get_image().save_png(out + "_%d.png" % gi)
+		player.nvg = true
+		await _w(1.0)
+		get_viewport().get_texture().get_image().save_png(out + "_%d_nv.png" % gi)
+		player.nvg = false
+		player.yaw = [PI, PI * 0.5, 0.0][gi]
+		player.pitch = [-0.15, -0.3, 0.75][gi]
+		await _w(1.0)
+		get_viewport().get_texture().get_image().save_png(out + "_%d_back.png" % gi)
+		await _w(4.0)
+		var worst := 0
+		var near := 1e9
+		var n := 0
+		for gd in guards:
+			if gd.indoor:
+				n += 1
+				worst = maxi(worst, gd.state if gd.state < 3 else 0)
+				near = minf(near, gd.global_position.distance_to(start))
+		print("FIRST %s: stood still 12s, hp %.0f -> %.0f, highest guard state=%d (0 calm), nearest=%.0f m, guards=%d, phase=%s" % [gate_name, hp0, player.hp, worst, near, n, phase])
 	get_tree().quit()

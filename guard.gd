@@ -176,6 +176,8 @@ func _ready() -> void:
 
 # ---------- 知覚 ----------
 func can_see() -> bool:
+	if main.grace_t > 0.0:
+		return false      # 入った直後の数秒は、まだ誰も気づかない
 	var eye: Vector3 = global_position + Vector3(0, 1.6, 0)
 	var tp: Vector3 = player.global_position + Vector3(0, 0.9 if player.crouch > 0.5 else 1.4, 0)
 	var d: float = eye.distance_to(tp)
@@ -473,6 +475,8 @@ func _physics_process(dt: float) -> void:
 		if see:
 			var lit: float = main.light_at(pp)
 			var rate: float = 1.5 * (0.2 + lit) * clampf(1.7 - d / 22.0, 0.1, 2.2) * lerpf(float(main.of("cloth")["dark"]), float(main.of("cloth")["lit"]), clampf(lit * 2.0, 0.0, 1.0))
+			if lit < 0.2:
+				rate *= clampf(1.6 - d / 6.0, 0.06, 1.0)      # 暗がりでは、近くに来るまで見分けられない
 			if player.crouch > 0.5:
 				rate *= 0.55
 			if Vector2(player.velocity.x, player.velocity.z).length() > 3.5:
