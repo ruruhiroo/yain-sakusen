@@ -1046,6 +1046,14 @@ func wedge_door() -> void:
 
 
 func _door_use(d: Dictionary) -> void:
+	if d.get("locked", false):
+		if not has_key:
+			toast("鍵が掛かっている。鍵は二階の東、事務室の鍵番が持っている")
+			sfx("click", null, -8.0)
+			return
+		d["locked"] = false
+		toast("鍵を開けた")
+		sfx("click", null, -4.0)
 	if d["wedged"]:
 		toast("くさびが噛んでいる（%s で外す）" % kn("wedge"))
 		return
@@ -1067,7 +1075,7 @@ func _door_use(d: Dictionary) -> void:
 func _doors_tick(dt: float) -> void:
 	for d in doors:
 		# 見張りは歩きながら自分で開ける
-		if float(d["t"]) < 0.5 and not d["wedged"]:
+		if float(d["t"]) < 0.5 and not d["wedged"] and not d.get("locked", false):
 			for gd in guards:
 				if gd.state != 3 and gd.velocity.length() > 0.4 and gd.global_position.distance_to(d["c"] - Vector3(0, 1.0, 0)) < 1.5:
 					d["t"] = 1.0
@@ -2828,7 +2836,7 @@ func _stage_tick(dt: float) -> void:
 		sfx("click", null, -6.0)
 		_update_obj()
 		if s == 3:
-			exfil_t = 75.0
+			exfil_t = 75.0 if role == "sniper" else 9.0
 	stage_t = maxf(0.0, stage_t - dt)
 	# 離脱の途中で、天幕が空なのに気づかれる
 	if exfil_t > 0.0:
@@ -2836,11 +2844,14 @@ func _stage_tick(dt: float) -> void:
 		if exfil_t <= 0.0 and not ai_off:
 			caution = true
 			alarm("詰所", hold_pos + Vector3(0, 3, 0))
-			say(OP, "部屋が空なのに気づかれた。街じゅうが動く。急げ。", 3.6)
+			say(OP, "部屋が空なのに気づかれた。%s" % ("街じゅうが動く。急げ。" if role == "sniper" else "棟じゅうが動く。出口まで撃ち合いになる。"), 3.6)
 			for g in guards:
 				if g.state < 2:
 					g.to_suspicious(hold_pos, 14.0)
-			_reinforce()
+			if role == "sniper":
+				_reinforce()
+			else:
+				_in_reinforce()
 
 
 func objective_pos() -> Vector3:
@@ -3224,6 +3235,10 @@ func _ready() -> void:
 	player.global_position = start
 	_spawn_guards()
 	_update_obj()
+	for a31 in OS.get_cmdline_user_args():
+		if a31.begins_with("--key="):
+			_keyprobe(a31.substr(6))
+			return
 	for a30 in OS.get_cmdline_user_args():
 		if a30.begins_with("--first="):
 			_firstprobe(a30.substr(8))
@@ -4341,6 +4356,8 @@ func _update_obj() -> void:
 	var sg: Array = STAGES[maxi(stage_now, 0)]
 	var t := "%s　%s\n" % [sg[0], sg[1]]
 	t += String(sg[2]) + "\n"
+	if not rescued and lock_on:
+		t += "留置室の鍵　%s\n" % ("入手" if has_key else "二階東の鍵番が持つ")
 	if not rescued and n < 3:
 		t += "任意　帳簿を写す　%d / 3" % n
 	obj_label.text = t
@@ -4385,6 +4402,7 @@ func _in_start_safe() -> void:
 	amb_base = 0.8
 	env_ref.volumetric_fog_density = 0.004
 	_entry_marks()
+	_lock_setup()
 	# 屋内は空の明かりが届かないので、暗さに慣れた目のぶんを、影のない弱い光で足す
 	if eye_fill == null:
 		eye_fill = OmniLight3D.new()
@@ -4400,7 +4418,7 @@ func _in_start_safe() -> void:
 			continue
 		var d: float = gd.global_position.distance_to(start)
 		var sees: bool = absf(gd.global_position.y - start.y) < 2.0 and d < 30.0 and los(gd.global_position + Vector3(0, 1.5, 0), eye)
-		if d < 13.0 or (sees and d < 24.0):
+		if d < 13.0 or (sees and d < 24.0) or (d < 18.0 and absf(gd.global_position.y - start.y) < 2.0):
 			guards.erase(gd)
 			gd.queue_free()
 		elif sees:
@@ -4409,7 +4427,7 @@ func _in_start_safe() -> void:
 			gd.rotation.y = atan2(-away.x, -away.z)
 			gd.kind = "post"
 			gd.way = []
-	grace_t = 7.0
+	grace_t = 12.0
 
 
 # 入ってきた跡：用意された部屋ではなく、こじ開けて入った所から始まる
@@ -4450,6 +4468,83 @@ func _entry_marks() -> void:
 			box(c + Vector3(-0.62, 0.0, 0), Vector3(0.06, 0.08, 1.3), iron, false)
 			box(c + Vector3(0.3, -BFL * 0.5 + 0.1, 0.2), Vector3(0.035, BFL - 0.1, 0.035), M["planks"], false)      # 綱
 			box(BIG + Vector3(0.35, BFL * 2 + 0.04, -18.1), Vector3(0.5, 0.06, 0.4), M["planks"], false)
+
+
+# ---------- 留置室は鍵と見張りで固めてある。鍵番を倒すか捕まえないと開かない。連れ出したあとは撃ち合いになる ----------
+var lock_on := false
+var force_lock := false
+var has_key := false
+var key_guard = null
+var key_pos := Vector3.ZERO
+var cell_door = null
+var cell_guards: Array = []
+
+
+func _lock_setup() -> void:
+	if lock_on or (test_out != "" and not force_lock):
+		return
+	lock_on = true
+	has_key = false
+	var bd := 1e9
+	for d in doors:
+		var c: Vector3 = d["c"]
+		if absf(c.y - 1.0 - hold_pos.y) < 1.5 and c.distance_to(hold_pos) < bd:
+			bd = c.distance_to(hold_pos)
+			cell_door = d
+	if cell_door != null:
+		cell_door["locked"] = true
+		cell_door["t"] = 0.0
+	# 鍵番：二階の東の事務室
+	key_guard = _in_spawn(19.0, 1, 3.0, "post", PI / 2)
+	key_pos = key_guard.global_position
+	# 留置室の中に二人。扉のほうを向いている
+	cell_guards = [_in_spawn(-21.5, 2, 11.5, "post", 0.0), _in_spawn(-25.5, 2, 16.0, "post", 0.0)]
+	_update_obj()
+
+
+func _cell_watch() -> int:
+	var n := 0
+	for gd in guards:
+		if gd.state < 3 and not gd.down_alive and absf(gd.global_position.y - hold_pos.y) < 2.0 and gd.global_position.distance_to(hold_pos) < 8.0 and gd != hostage:
+			n += 1
+	return n
+
+
+func _key_tick() -> void:
+	if not lock_on or has_key:
+		return
+	var down := true
+	if is_instance_valid(key_guard):
+		key_pos = key_guard.global_position
+		down = key_guard.state == 3 or key_guard.down_alive
+		if hostage == key_guard:
+			_key_get("鍵番の腰から鍵を抜いた")
+			return
+	if down and player.global_position.distance_to(key_pos) < 2.0:
+		_key_get("倒れた鍵番から鍵を取った")
+
+
+func _key_get(t: String) -> void:
+	has_key = true
+	toast(t)
+	sfx("click", null, -3.0)
+	say(OP, "鍵を取ったな。留置室は三階の南西だ。中に見張りが二人いる。", 3.6)
+	_update_obj()
+
+
+func _in_reinforce() -> void:
+	if phase != "play":
+		return
+	alarm("留置室", hold_pos + Vector3(0, 2, 0))
+	var n := 0
+	for s in [[1.5, 0, -1.0], [-3.0, 0, 2.0], [9.2, 1, 0.0], [-9.2, 1, 2.0], [20.0, 2, -7.2], [8.0, 2, 7.2], [0.0, -1, 3.0]]:
+		var p: Vector3 = BIG + Vector3(float(s[0]), int(s[1]) * BFL + 0.05, float(s[2]))
+		if p.distance_to(player.global_position) < 14.0 or los(p + Vector3(0, 1.5, 0), player.cam.global_position):
+			continue
+		var gd = _in_spawn(float(s[0]), int(s[1]), float(s[2]), "roam")
+		gd.alert_from(player.global_position)
+		n += 1
+	say(OP, "増援が棟に入った。%d 人。階段と吹き抜けに気をつけろ。" % n, 3.4)
 
 
 var grace_t := 0.0
@@ -4616,6 +4711,9 @@ func interact() -> void:
 		open_menu("動けない見張り" if (nb.down_alive and not nb.silenced) else "倒れた見張り", opts, _body_act.bind(nb, acts))
 		return
 	if not rescued and pp.distance_to(hold_pos) < 3.0:
+		if _cell_watch() > 0:
+			toast("見張りが残っている。片づけてからだ")
+			return
 		player.start_act("縄を切る", 3.0, _rescue_done)
 		return
 	if rescued and pp.distance_to(start) < 5.0 and not sister.near_player():
@@ -6553,6 +6651,7 @@ func _ops_tick(dt: float) -> void:
 		_sensors_tick(dt)
 		_probe_tick(dt)
 		grace_t = maxf(0.0, grace_t - dt)
+		_key_tick()
 		if player.hp < 50.0 and not low_warned:
 			low_warned = true
 			say(OP, "出血がひどい。隠れて手当てしろ。")
@@ -8670,4 +8769,60 @@ func _firstprobe(arg: String) -> void:
 				worst = maxi(worst, gd.state if gd.state < 3 else 0)
 				near = minf(near, gd.global_position.distance_to(start))
 		print("FIRST %s: stood still 12s, hp %.0f -> %.0f, highest guard state=%d (0 calm), nearest=%.0f m, guards=%d, phase=%s" % [gate_name, hp0, player.hp, worst, near, n, phase])
+	get_tree().quit()
+
+
+func _keyprobe(out: String) -> void:
+	await _w(0.5)
+	force_lock = true
+	plan_gate = 0
+	_start()
+	player.hp = 99999
+	await _w(0.5)
+	# 立ったまま 30 秒：誰か寄ってくるか
+	for k in 3:
+		await _w(10.0)
+		var near := 1e9
+		var worst := 0
+		for gd in guards:
+			if gd.indoor and gd.state < 3:
+				near = minf(near, gd.global_position.distance_to(player.global_position))
+				worst = maxi(worst, gd.state)
+		print("KEY still %d s: nearest=%.0f m highest state=%d cam alarms=%d beam alarms=%d" % [(k + 1) * 10, near, worst, cam_alarms, beam_alarms])
+	ai_off = true
+	var c: Vector3 = cell_door["c"]
+	player.global_position = Vector3(c.x, hold_pos.y + 0.1, c.z - 1.0)
+	await _w(0.4)
+	_door_use(cell_door)
+	await _w(0.6)
+	print("KEY locked door without key: open=%.1f locked=%s (expect 0.0 true), near door is the cell door=%s" % [float(cell_door["t"]), cell_door["locked"], _near_door() == cell_door])
+	key_guard.die(Vector3(1, 0, 0))
+	await _w(0.5)
+	player.global_position = key_guard.global_position + Vector3(0.8, 0.1, 0)
+	await _w(0.6)
+	print("KEY after standing by the fallen key guard: has_key=%s (expect true)" % has_key)
+	player.global_position = Vector3(c.x, hold_pos.y + 0.1, c.z - 1.0)
+	await _w(0.4)
+	_door_use(cell_door)
+	await _w(1.0)
+	print("KEY door with key: open=%.1f locked=%s (expect 1.0 false)" % [float(cell_door["t"]), cell_door["locked"]])
+	get_viewport().get_texture().get_image().save_png(out + "_cell.png")
+	player.global_position = hold_pos + Vector3(1.0, 0.1, 0)
+	await _w(0.5)
+	interact()
+	await _w(0.5)
+	print("KEY rope with guards alive: watchers=%d rescued=%s acting=%s (expect 2 or more, false)" % [_cell_watch(), rescued, player.act_t > 0.0 if "act_t" in player else false])
+	for gd in guards.duplicate():
+		if gd.state < 3 and gd.global_position.distance_to(hold_pos) < 8.0 and absf(gd.global_position.y - hold_pos.y) < 2.0:
+			gd.die(Vector3(1, 0, 0))
+	await _w(0.5)
+	var n0 := guards.size()
+	_rescue_done()
+	ai_off = false
+	await _w(14.0)
+	var al := 0
+	for gd in guards:
+		if gd.state == 2:
+			al += 1
+	print("KEY after rescue: watchers=%d rescued=%s guards %d -> %d, alerted=%d (expect 0 true, more, some)" % [_cell_watch(), rescued, n0, guards.size(), al])
 	get_tree().quit()
