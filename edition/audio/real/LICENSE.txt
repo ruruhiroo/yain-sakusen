@@ -1,0 +1,14 @@
+このフォルダの録音はすべて CC0（著作権放棄）。OpenGameArt.org より。
+- step_sand_01〜06.ogg / step_hard_01〜06.ogg
+    "Fantozzi's Footsteps (Grass/Sand & Stone)"  https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+- breath_in_01〜03.wav / breath_out_01〜03.wav
+    "Breathing Tired"  https://opengameart.org/content/breathing-tired
+    （一本の録音を、息ごとに切り分けて音量をそろえた）
+- land_01.wav
+    "Jump Landing Sound"  https://opengameart.org/content/jump-landing-sound
+- cloth_long.ogg
+    "Fabric Rustling"  https://opengameart.org/content/fabric-rustling
+    （長い録音。ゲーム側が毎回ちがう位置から 0.3 秒ほどだけ鳴らす）
+
+handle_*.wav — cut from "equipment clicks III" (OpenGameArt, CC0)
+https://opengameart.org/content/equipment-clicks-iii

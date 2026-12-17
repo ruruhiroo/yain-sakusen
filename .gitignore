@@ -1,0 +1,12 @@
+# Godot が自動で作り直すもの
+.godot/
+*.translation
+export_presets.cfg
+
+# テストで撮った画面写真
+shots/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
